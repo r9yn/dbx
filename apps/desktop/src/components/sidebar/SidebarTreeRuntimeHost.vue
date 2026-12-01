@@ -4368,6 +4368,7 @@ function openPackageSaveAsDialog(node = activeNode.value) {
 }
 
 function openRenameDatabaseDialog() {
+  if (!canRenameDatabase.value) return;
   claimTreeItemDialogOwnership();
   routeTreeItemDialogController();
   renameObjectName.value = activeNode.value.label;
@@ -4882,6 +4883,7 @@ function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
 
 async function confirmRenameObject() {
   const node = sidebarFormTarget.value ?? activeNode.value;
+  if (node.type === "database" && node.databaseIsConnectionAlias) return;
   let newName = renameObjectName.value.trim();
   if (!newName || newName === (node.objectName || node.label) || !node.connectionId || !node.database) return;
   renameObjectError.value = "";
@@ -5662,7 +5664,7 @@ const canEditDatabaseComment = computed(() => databasePropertyGroups.value.inclu
 
 const canRenameDatabase = computed(() => {
   const node = activeNode.value;
-  if (node.type !== "database" || !node.database) return false;
+  if (node.type !== "database" || !node.database || node.databaseIsConnectionAlias) return false;
   const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
   return !!config && !connectionIsEffectivelyReadOnly(config) && supportsDatabaseRename(config.db_type, config.driver_profile);
 });
@@ -6379,6 +6381,7 @@ function createDatabaseAuthorizationScopeLabel(scope: AuthorizationStepResult["s
 }
 
 function dropDatabase() {
+  if (activeNode.value.databaseIsConnectionAlias) return;
   void refreshDropDatabasePreviewSql();
   dropDatabaseLoading.value = false;
   showDropDatabaseConfirm.value = true;
@@ -9739,6 +9742,11 @@ function bindMenuTarget(items: ContextMenuItem[], target: SidebarActionTarget, s
 
 function buildContextMenu(node: TreeNode): ContextMenuItem[] {
   const previousNode = activeNode.value;
+  // The object browser toolbar can build its target from a database name alone.
+  if (node.type === "database" && !node.databaseIsConnectionAlias && databaseTypeForNode(node) === "postgres") {
+    const liveNode = findSidebarActionTarget(connectionStore.treeNodes, node);
+    if (liveNode?.databaseIsConnectionAlias) node = { ...node, databaseIsConnectionAlias: true };
+  }
   const menuContext = createSidebarMenuContext(node, connectionStore.selectedTreeNodeIds, databaseTypeForNode(node));
   acceptedSelectionIds = menuContext.selectedNodeIds;
   activateRuntimeNode(node);

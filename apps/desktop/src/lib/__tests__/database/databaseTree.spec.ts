@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { canDropDatabaseNode } from "@/lib/database/databaseBrowserActions";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { spannerDisplayDatabase } from "@/lib/connection/spannerResourcePath";
-import type { DatabaseInfo } from "@/types/database";
+import type { ConnectionConfig, DatabaseInfo } from "@/types/database";
 
 const SPANNER_PATH = "projects/test-project/instances/test-instance/databases/gsqldb";
 
@@ -20,6 +21,14 @@ describe("buildDatabaseTreeNodes", () => {
   it("carries database compatibility mode into database nodes", () => {
     const [node] = buildDatabaseTreeNodes("conn-1", [{ name: "oracle_mode", compatibility_mode: "A" }]);
     expect(node.compatibilityMode).toBe("A");
+  });
+
+  it("uses a connection alias as the node identity and prevents dropping it as a database", () => {
+    const connection = { db_type: "postgres" } as ConnectionConfig;
+    const [node] = buildDatabaseTreeNodes("conn-1", [{ name: "current", is_connection_alias: true }]);
+    expect(node).toMatchObject({ id: "conn-1:current", label: "current", database: "current", databaseIsConnectionAlias: true });
+    expect(canDropDatabaseNode({ ...node, databaseIsConnectionAlias: undefined }, connection)).toBe(true);
+    expect(canDropDatabaseNode(node, connection)).toBe(false);
   });
 
   it("shortens the Cloud Spanner label but keeps the resource path as the node identity", () => {

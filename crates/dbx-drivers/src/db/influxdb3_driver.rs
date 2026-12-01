@@ -249,16 +249,7 @@ pub async fn list_databases(client: &Influxdb3Client) -> Result<Vec<DatabaseInfo
                 .or_else(|| obj.get("name"))
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.is_empty())
-                .map(|name| DatabaseInfo {
-                    name: name.to_string(),
-                    size_bytes: None,
-                    created_at: None,
-                    updated_at: None,
-                    comment: None,
-                    default_charset: None,
-                    default_collation: None,
-                    compatibility_mode: None,
-                })
+                .map(|name| DatabaseInfo { name: name.to_string(), ..Default::default() })
         })
         .collect())
 }

@@ -3903,11 +3903,37 @@ fn validate_postgres_ssl_paths(url: &str) -> Result<(), String> {
     postgres_connection_url(url).map(|_| ())
 }
 
+pub fn startup_database_name(url: &str) -> Option<String> {
+    let url = postgres_connection_url(url).ok()?;
+    let config = tokio_postgres::Config::from_str(&url.url).ok()?;
+    config.get_dbname().map(str::to_owned)
+}
+
 fn list_databases_sql() -> &'static str {
     "SELECT datname \
      FROM pg_database \
      WHERE datallowconn = true \
      ORDER BY datname"
+}
+
+// If the startup database is a proxy route, only the current backend database
+// is known to be reachable through it. pg_database cannot enumerate proxy routes.
+const POSTGRES_DATABASE_ROUTE_FILTER: &str =
+    "AND (d.datname = current_database() OR current_database()::text = $1::text)";
+
+fn routed_database_info(mut info: DatabaseInfo, startup: &str, current: &str) -> DatabaseInfo {
+    if startup != current {
+        info.name = startup.to_owned();
+        info.is_connection_alias = true;
+    }
+    info
+}
+
+fn list_routed_databases_sql() -> String {
+    format!(
+        "SELECT d.datname, current_database()::text FROM pg_database d \
+         WHERE d.datallowconn = true {POSTGRES_DATABASE_ROUTE_FILTER} ORDER BY d.datname"
+    )
 }
 
 fn list_opengauss_databases_sql() -> &'static str {
@@ -3917,10 +3943,12 @@ fn list_opengauss_databases_sql() -> &'static str {
      ORDER BY datname"
 }
 
-fn database_metadata_sql(shared_comments: bool) -> String {
+fn database_metadata_sql(shared_comments: bool, include_route: bool) -> String {
     // Database comments are shared objects on PostgreSQL and openGauss, but
     // other PG-protocol servers must keep their existing catalog query.
     let comment_function = if shared_comments { "shobj_description" } else { "obj_description" };
+    let current_database_column = if include_route { ", current_database()::text" } else { "" };
+    let route_filter = if include_route { POSTGRES_DATABASE_ROUTE_FILTER } else { "" };
     format!(
         "SELECT d.datname, \
             CASE \
@@ -3934,15 +3962,25 @@ fn database_metadata_sql(shared_comments: bool) -> String {
               ELSE NULL \
             END AS size_bytes, \
             {comment_function}(d.oid, 'pg_database') AS comment, \
-            pg_encoding_to_char(d.encoding) AS default_charset \
+            pg_encoding_to_char(d.encoding) AS default_charset{current_database_column} \
      FROM pg_database d \
-     WHERE datallowconn = true \
+     WHERE datallowconn = true {route_filter} \
      ORDER BY d.datname"
     )
 }
 
-fn database_storage_sql() -> &'static str {
-    "SELECT d.datname, \
+fn database_storage_sql(include_route: bool) -> String {
+    let (name, route_filter, names_param) = if include_route {
+        (
+            "CASE WHEN current_database()::text = $1::text THEN d.datname::text ELSE $1::text END",
+            POSTGRES_DATABASE_ROUTE_FILTER,
+            "$2",
+        )
+    } else {
+        ("d.datname", "", "$1")
+    };
+    format!(
+        "SELECT {name}, \
             CASE \
               WHEN has_database_privilege(d.datname, 'CONNECT') \
                 OR COALESCE(( \
@@ -3954,9 +3992,10 @@ fn database_storage_sql() -> &'static str {
               ELSE NULL \
             END AS size_bytes \
      FROM pg_database d \
-     WHERE d.datallowconn = true \
-       AND d.datname = ANY($1::text[]) \
+     WHERE d.datallowconn = true {route_filter} \
+       AND {name} = ANY({names_param}::text[]) \
      ORDER BY d.datname"
+    )
 }
 
 pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
@@ -3965,6 +4004,19 @@ pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
     let rows = postgres_query_cached(client, list_databases_sql(), &[]).await.map_err(pg_error_to_string)?;
 
     Ok(rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect())
+}
+
+pub async fn list_routed_databases(pool: &Pool, startup: &str) -> Result<Vec<DatabaseInfo>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let sql = list_routed_databases_sql();
+    let rows = postgres_query_cached(&client, &sql, &[&startup]).await.map_err(pg_error_to_string)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let info = DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() };
+            routed_database_info(info, startup, &pg_row_try_string(row, 1))
+        })
+        .collect())
 }
 
 pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
@@ -4003,35 +4055,56 @@ pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, 
         .collect())
 }
 
-pub async fn list_database_metadata(pool: &Pool, shared_comments: bool) -> Result<Vec<DatabaseInfo>, String> {
+pub async fn list_database_metadata(
+    pool: &Pool,
+    shared_comments: bool,
+    startup: Option<&str>,
+) -> Result<Vec<DatabaseInfo>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let sql = database_metadata_sql(shared_comments);
-    let rows = postgres_query_cached(client, &sql, &[]).await.map_err(|e| e.to_string())?;
+    let sql = database_metadata_sql(shared_comments, startup.is_some());
+    let route_params: [&(dyn tokio_postgres::types::ToSql + Sync); 1] = [&startup];
+    let params = if startup.is_some() { &route_params[..] } else { &[] };
+    let rows = postgres_query_cached(client, &sql, params).await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
-        .map(|row| DatabaseInfo {
-            name: pg_row_try_string(row, 0),
-            size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
-            comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
-            default_charset: row
-                .try_get::<_, Option<String>>(3)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
-            ..Default::default()
+        .map(|row| {
+            let info = DatabaseInfo {
+                name: pg_row_try_string(row, 0),
+                size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+                comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
+                default_charset: row
+                    .try_get::<_, Option<String>>(3)
+                    .ok()
+                    .flatten()
+                    .filter(|value| !value.trim().is_empty()),
+                ..Default::default()
+            };
+            match startup {
+                Some(startup) => routed_database_info(info, startup, &pg_row_try_string(row, 4)),
+                None => info,
+            }
         })
         .collect())
 }
 
-pub async fn list_database_storage(pool: &Pool, database_names: &[String]) -> Result<Vec<DatabaseStorageInfo>, String> {
+pub async fn list_database_storage(
+    pool: &Pool,
+    database_names: &[String],
+    startup: Option<&str>,
+) -> Result<Vec<DatabaseStorageInfo>, String> {
     if database_names.is_empty() {
         return Ok(Vec::new());
     }
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let rows =
-        postgres_query_cached(client, database_storage_sql(), &[&database_names]).await.map_err(|e| e.to_string())?;
+    let sql = database_storage_sql(startup.is_some());
+    let rows = if let Some(startup) = startup {
+        postgres_query_cached(client, &sql, &[&startup, &database_names]).await
+    } else {
+        postgres_query_cached(client, &sql, &[&database_names]).await
+    }
+    .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
         .map(|row| DatabaseStorageInfo {
@@ -13264,11 +13337,42 @@ mod tests {
     fn database_list_does_not_collect_storage_usage() {
         assert!(list_databases_sql().contains("pg_database"));
         assert!(!list_databases_sql().contains("pg_database_size"));
+        assert!(!list_routed_databases_sql().contains("pg_database_size"));
+    }
+
+    #[test]
+    fn database_startup_name_uses_the_driver_url() {
+        assert_eq!(startup_database_name("postgres://localhost/Current%20DB").as_deref(), Some("Current DB"));
+        assert_eq!(startup_database_name("postgres://localhost/backend_db?dbname=current").as_deref(), Some("current"));
+    }
+
+    #[test]
+    fn database_routed_metadata_keeps_backend_details_under_the_startup_alias() {
+        let backend = DatabaseInfo { name: "backend_db".into(), size_bytes: Some(123), ..Default::default() };
+        let alias = routed_database_info(backend, "current", "backend_db");
+        assert_eq!(alias.name, "current");
+        assert!(alias.is_connection_alias);
+        assert_eq!(alias.size_bytes, Some(123));
+
+        let other = DatabaseInfo { name: "other".into(), ..Default::default() };
+        let direct = routed_database_info(other, "backend_db", "backend_db");
+        assert_eq!(direct.name, "other");
+        assert!(!direct.is_connection_alias);
+    }
+
+    #[test]
+    fn database_routed_queries_limit_alias_connections_to_the_current_backend() {
+        let storage = database_storage_sql(true);
+        for sql in [list_routed_databases_sql().as_str(), database_metadata_sql(true, true).as_str(), storage.as_str()]
+        {
+            assert!(sql.contains("AND (d.datname = current_database() OR current_database()::text = $1::text)"));
+        }
+        assert!(storage.contains("ELSE $1::text END = ANY($2::text[])"));
     }
 
     #[test]
     fn database_metadata_reads_shared_database_comments() {
-        let sql = database_metadata_sql(true);
+        let sql = database_metadata_sql(true, false);
         assert!(sql.contains("shobj_description(d.oid, 'pg_database') AS comment"));
         assert!(sql.contains("FROM pg_database d"));
         assert!(sql.contains("has_database_privilege"));
@@ -13277,14 +13381,14 @@ mod tests {
 
     #[test]
     fn database_metadata_keeps_legacy_comments_for_other_pg_servers() {
-        let sql = database_metadata_sql(false);
+        let sql = database_metadata_sql(false, false);
         assert!(sql.contains("obj_description(d.oid, 'pg_database') AS comment"));
         assert!(!sql.contains("shobj_description"));
     }
 
     #[test]
     fn database_storage_is_scoped_and_permission_guarded() {
-        let sql = database_storage_sql();
+        let sql = database_storage_sql(false);
         assert!(sql.contains("d.datname = ANY($1::text[])"));
         assert!(sql.contains("has_database_privilege"));
         assert!(sql.contains("pg_read_all_stats"));

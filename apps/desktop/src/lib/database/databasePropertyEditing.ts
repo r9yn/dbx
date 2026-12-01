@@ -11,7 +11,7 @@ export interface DatabasePropertyEditingEntry {
 }
 
 type PropertyEditConnection = (Pick<ConnectionConfig, "db_type" | "driver_profile" | "read_only"> & Partial<Pick<ConnectionConfig, "id">>) | undefined;
-type DatabaseNode = Pick<{ type: TreeNodeType; database?: string | null }, "type" | "database">;
+type DatabaseNode = { type: TreeNodeType; database?: string | null; databaseIsConnectionAlias?: boolean };
 type SchemaNode = Pick<{ type: TreeNodeType; database?: string | null; schema?: string | null }, "type" | "database" | "schema">;
 
 const POSTGRES_COMMENT_TYPES = new Set<DatabaseType>(["postgres", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "opengauss", "yashandb"]);
@@ -114,7 +114,7 @@ function entryFor(connection: PropertyEditConnection): DatabasePropertyEditingEn
 }
 
 export function editableDatabasePropertyGroups(connection: PropertyEditConnection, node: DatabaseNode): DatabasePropertyEditGroup[] {
-  if (node.type !== "database" || !node.database) return [];
+  if (node.type !== "database" || !node.database || node.databaseIsConnectionAlias) return [];
   const groups = entryFor(connection)?.database ?? [];
   return groups.filter((group) => group !== "charsetCollation" || supportsCreateDatabaseCharset(connection?.db_type, connection?.driver_profile));
 }

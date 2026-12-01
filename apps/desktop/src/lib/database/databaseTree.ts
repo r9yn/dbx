@@ -38,6 +38,7 @@ export function buildDatabaseTreeNodes(
         type: "database" as const,
         connectionId,
         database: name,
+        ...(db.is_connection_alias ? { databaseIsConnectionAlias: true } : {}),
         compatibilityMode: db.compatibility_mode?.trim() || undefined,
         isExpanded: false,
         children: [],

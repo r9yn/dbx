@@ -1060,6 +1060,7 @@ export interface JdbcPluginStatus {
 
 export interface DatabaseInfo {
   name: string;
+  is_connection_alias?: boolean;
   size_bytes?: number | null;
   created_at?: string | null;
   updated_at?: string | null;
@@ -2316,6 +2317,7 @@ export interface TreeNode {
   pinned?: boolean;
   connectionId?: string;
   database?: string;
+  databaseIsConnectionAlias?: boolean;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
   catalog?: string;

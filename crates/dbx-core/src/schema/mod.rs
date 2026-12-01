@@ -161,6 +161,11 @@ pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Resul
     retry_metadata_connection(state, connection_id, None, || list_databases_once(state, connection_id)).await
 }
 
+fn postgres_database_startup_name(config: Option<&ConnectionConfig>) -> Option<String> {
+    let config = config.filter(|config| is_native_postgres_config(config))?;
+    db::postgres::startup_database_name(&config.connection_url())
+}
+
 /// Lists XuguDB tablespaces and their physical data files for the selected
 /// database. This is deliberately a no-op for every other database type so
 /// the common schema surface and non-Xugu drivers remain untouched.
@@ -266,7 +271,13 @@ async fn list_database_storage_once(
         return Ok(Vec::new());
     }
 
-    match tokio::time::timeout(DATABASE_STORAGE_TIMEOUT, db::postgres::list_database_storage(&pool, &requested)).await {
+    let startup = postgres_database_startup_name(config.as_ref());
+    match tokio::time::timeout(
+        DATABASE_STORAGE_TIMEOUT,
+        db::postgres::list_database_storage(&pool, &requested, startup.as_deref()),
+    )
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
             log::warn!(
@@ -767,7 +778,10 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss) => {
             db::postgres::list_opengauss_databases(p).await
         }
-        PoolKind::Postgres(p) => db::postgres::list_databases(p).await,
+        PoolKind::Postgres(p) => match postgres_database_startup_name(db_config.as_ref()) {
+            Some(startup) => db::postgres::list_routed_databases(p, &startup).await,
+            None => db::postgres::list_databases(p).await,
+        },
         PoolKind::Sqlite(p) => db::sqlite::list_databases(p).await,
         PoolKind::Rqlite(client) => db::rqlite_driver::list_databases(client).await,
         PoolKind::Turso(client) => db::turso_driver::list_databases(client).await,
@@ -814,7 +828,8 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
     }
     if let Some(pool) = extract_pool!(pool_handle.as_ref(), Postgres) {
         let shared_comments = config.as_ref().is_some_and(uses_shared_database_comments);
-        return db::postgres::list_database_metadata(&pool, shared_comments).await;
+        let startup = postgres_database_startup_name(config.as_ref());
+        return db::postgres::list_database_metadata(&pool, shared_comments, startup.as_deref()).await;
     }
     list_databases_once(state, connection_id).await
 }

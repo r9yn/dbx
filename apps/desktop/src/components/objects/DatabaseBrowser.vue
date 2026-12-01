@@ -42,6 +42,7 @@ import { MYSQL_CHARACTER_SETS_SQL, MYSQL_COLLATIONS_SQL, mysqlTableCharsetFromCo
 
 type DatabaseRow = {
   name: string;
+  isConnectionAlias?: boolean;
   sizeBytes: number | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -219,7 +220,7 @@ async function loadDatabaseCapacity(name: string) {
 
 function databaseContextMenuItems(row: DatabaseRow): ContextMenuItem[] {
   const target = objectBrowserTargetForNamespaceRow(props.connection, row.name);
-  const node: TreeNode = { id: `${props.connection.id}:${row.name}`, label: row.name, type: "database", connectionId: props.connection.id, database: target.database, schema: target.schema };
+  const node: TreeNode = { id: `${props.connection.id}:${row.name}`, label: row.name, type: "database", connectionId: props.connection.id, database: target.database, schema: target.schema, databaseIsConnectionAlias: row.isConnectionAlias };
   const capacityItem: ContextMenuItem = {
     label: t("objects.loadCapacity"),
     icon: Database,
@@ -665,6 +666,7 @@ async function refresh(): Promise<boolean> {
       .filter((database) => database.name.trim() && visibleNames.has(database.name))
       .map((database) => ({
         name: database.name,
+        isConnectionAlias: database.is_connection_alias,
         sizeBytes: database.size_bytes ?? null,
         createdAt: database.created_at ?? null,
         updatedAt: database.updated_at ?? null,

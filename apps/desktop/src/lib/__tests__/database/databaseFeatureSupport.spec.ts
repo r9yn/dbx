@@ -420,6 +420,7 @@ describe("database property editing", () => {
 
   it("hides property editing for read-only, unsupported, and wrong tree nodes", () => {
     expect(editableDatabasePropertyGroups({ db_type: "mysql", read_only: true }, { type: "database", database: "app" })).toEqual([]);
+    expect(editableDatabasePropertyGroups({ db_type: "postgres" }, { type: "database", database: "current", databaseIsConnectionAlias: true })).toEqual([]);
     expect(editableDatabasePropertyGroups({ db_type: "sqlite" }, { type: "database", database: "main" })).toEqual([]);
     expect(editableDatabasePropertyGroups({ db_type: "sqlserver" }, { type: "database", database: "master" })).toEqual([]);
     expect(editableDatabasePropertyGroups({ db_type: "hbase" }, { type: "database", database: "default" })).toEqual([]);

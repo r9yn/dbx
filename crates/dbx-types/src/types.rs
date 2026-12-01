@@ -52,6 +52,9 @@ pub use crate::oracle_trigger::{
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DatabaseInfo {
     pub name: String,
+    /// The name is a connection route rather than a PostgreSQL catalog name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_connection_alias: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

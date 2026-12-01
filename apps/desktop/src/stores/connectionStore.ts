@@ -4441,6 +4441,13 @@ export const useConnectionStore = defineStore("connection", () => {
     await savePersistedTreeChildren(cacheKey, metadataChildren);
   }
 
+  function databaseRootCacheKey(connectionId: string, config?: ConnectionConfig): string {
+    // Older PostgreSQL lists stored backend database names even when the
+    // connection used an alias provided by a proxy.
+    const key = config?.db_type === "postgres" && (config.driver_profile == null || config.driver_profile === "postgres") ? "databases-v5" : "databases-v4";
+    return schemaCacheKey(connectionId, key, config?.show_system_schemas === true ? "show-system" : "hide-system");
+  }
+
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
     if (!config || connectionIsDorisFamilyCatalogCapable(config)) return null;
     if (config.db_type === "duckdb") return schemaCacheKey(connectionId, "duckdb-root");
@@ -4451,7 +4458,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // capabilities, and keys the "show system databases" flag: MySQL-family
     // connections lift the frontend database blacklist with it, so a cached
     // (filtered) child list must not be served after the setting changes.
-    return schemaCacheKey(connectionId, "databases-v4", config.show_system_schemas === true ? "show-system" : "hide-system");
+    return databaseRootCacheKey(connectionId, config);
   }
 
   async function hydrateTreeNodeFromCache(node: TreeNode | null, cacheKey: string | null): Promise<boolean> {
@@ -6752,10 +6759,7 @@ export const useConnectionStore = defineStore("connection", () => {
               setChildren(targetNode, children);
               await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || children);
             } else {
-              // v4 persists per-database compatibilityMode for openGauss A-mode
-              // features and keys the "show system databases" flag so toggling it
-              // re-fetches instead of replaying the filtered cache.
-              const cacheKey = schemaCacheKey(connectionId, "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system");
+              const cacheKey = databaseRootCacheKey(connectionId, config);
               if (!options?.force) {
                 const cached = await loadPersistedTreeChildren(node, cacheKey, load);
                 if (cached.hit) {
